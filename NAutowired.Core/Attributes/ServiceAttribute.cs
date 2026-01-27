@@ -4,22 +4,15 @@ using System;
 namespace NAutowired.Core.Attributes
 {
     [AttributeUsage(AttributeTargets.Class)]
-    public class ServiceAttribute : Attribute
+    public class ServiceAttribute : Attribute, IServiceAttribute
     {
-        public Lifetime DependencyInjectionMode
-        {
-            get;
-        } = Lifetime.Scoped;
+        public Lifetime DependencyInjectionMode { get; } = Lifetime.Scoped;
 
-        public Type ImplementInterface
-        {
-            get;
-        } = null;
+        public Type ImplementInterface { get; } = null;
 
         public ServiceAttribute()
         {
         }
-
         public ServiceAttribute(Lifetime dependencyInjectionMode)
         {
             this.DependencyInjectionMode = dependencyInjectionMode;

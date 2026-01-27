@@ -5,23 +5,15 @@ namespace NAutowired.Core.Attributes
 {
 
     [AttributeUsage(AttributeTargets.Class)]
-    public class FilterAttribute : Attribute
+    public class FilterAttribute : Attribute, IServiceAttribute
     {
-        public Lifetime DependencyInjectionMode
-        {
-            get;
-        } = Lifetime.Scoped;
+        public Lifetime DependencyInjectionMode { get; } = Lifetime.Scoped;
 
-        public Type ImplementInterface
-        {
-            get;
-        } = null;
+        public Type ImplementInterface { get; } = null;
 
         public FilterAttribute()
         {
         }
-
-
         public FilterAttribute(Lifetime dependencyInjectionMode)
         {
             this.DependencyInjectionMode = dependencyInjectionMode;
