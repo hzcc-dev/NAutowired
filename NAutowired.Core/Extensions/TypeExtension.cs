@@ -8,23 +8,19 @@ namespace NAutowired.Core.Extensions
 {
     internal static class TypeExtension
     {
-
         private readonly static Type baseType = typeof(object);
         private readonly static Type autowiredAttributeType = typeof(AutowiredAttribute);
 
-        internal static IList<MemberInfo> GetFullMembers(this Type type)
+        internal static List<MemberInfo> GetFullMembers(this Type type)
         {
-            return GetFullMembers(type, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, new List<MemberInfo>());
-        }
-
-        private static IList<MemberInfo> GetFullMembers(this Type type, BindingFlags bindingFlags, List<MemberInfo> memberInfos)
-        {
-            memberInfos.AddRange(type.GetMembers(bindingFlags).Where(memberInfo => (memberInfo.MemberType == MemberTypes.Field || memberInfo.MemberType == MemberTypes.Property) && memberInfo.GetCustomAttribute(autowiredAttributeType, false) != null));
-            if (type.BaseType == baseType)
+            BindingFlags bindingFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            List<MemberInfo> memberInfos = new List<MemberInfo>();
+            while (type != baseType)
             {
-                return memberInfos;
+                memberInfos.AddRange(type.GetMembers(bindingFlags).Where(memberInfo => (memberInfo.MemberType == MemberTypes.Field || memberInfo.MemberType == MemberTypes.Property) && memberInfo.GetCustomAttribute(autowiredAttributeType, false) != null));
+                type = type.BaseType;
             }
-            return GetFullMembers(type.BaseType, bindingFlags, memberInfos);
+            return memberInfos;
         }
     }
 }

@@ -12,7 +12,6 @@ namespace NAutowired.Core.Extensions
     public static class ServiceCollectionExtension
     {
         private static List<DependencyModel> container;
-        private readonly static Type autowiredAttributeType = typeof(AutowiredAttribute);
 
         /// <summary>
         /// 
@@ -25,171 +24,123 @@ namespace NAutowired.Core.Extensions
             {
                 return;
             }
-            var types = new List<Type>();
-            foreach (var assembly in assemblies)
-            {
-                //拿到程序集下所有类
-                types.AddRange(Assembly.Load(assembly).GetTypes());
-            }
+
             container = new List<DependencyModel>();
+            IEnumerable<Type> types = assemblies.SelectMany(t => Assembly.Load(t).GetTypes());
             foreach (var type in types)
             {
-                //循环attribute
-                foreach (var attribute in type.GetCustomAttributes(false))
+                foreach (var attribute in type.GetCustomAttributes(typeof(IServiceAttribute), false))
                 {
-                    if (attribute is ServiceAttribute)
+                    IServiceAttribute attr = attribute as IServiceAttribute;
+                    container.Add(new DependencyModel
                     {
-                        container.Add(new DependencyModel
-                        {
-                            Lifetime = ((ServiceAttribute)attribute).DependencyInjectionMode,
-                            Type = type,
-                            ImplementInterface = ((ServiceAttribute)attribute).ImplementInterface
-                        });
-                        break;
-                    }
-                    else if (attribute is RepositoryAttribute)
-                    {
-                        container.Add(new DependencyModel
-                        {
-                            Lifetime = ((RepositoryAttribute)attribute).DependencyInjectionMode,
-                            Type = type,
-                            ImplementInterface = ((RepositoryAttribute)attribute).ImplementInterface
-                        });
-                        break;
-                    }
-                    else if (attribute is ComponentAttribute)
-                    {
-                        container.Add(new DependencyModel
-                        {
-                            Lifetime = ((ComponentAttribute)attribute).DependencyInjectionMode,
-                            Type = type,
-                            ImplementInterface = ((ComponentAttribute)attribute).ImplementInterface
-                        });
-                        break;
-                    }
-                    else if (attribute is FilterAttribute)
-                    {
-                        container.Add(new DependencyModel
-                        {
-                            Lifetime = ((FilterAttribute)attribute).DependencyInjectionMode,
-                            Type = type,
-                            ImplementInterface = ((FilterAttribute)attribute).ImplementInterface
-                        });
-                        break;
-                    }
+                        Lifetime = attr.DependencyInjectionMode,
+                        Type = type,
+                        ImplementInterface = attr.ImplementInterface
+                    });
                 }
             }
 
             AddDependencyInjection(services);
         }
 
-        /// <summary>
-        /// 分析依赖树
-        /// </summary>
-        /// <param name="dependencyTreeModel"></param>
-        private static void AnalysisDependencyTree(DependencyTreeModel dependencyTreeModel)
+        private static void AddDependencyInjection(IServiceCollection services)
         {
-            foreach (var memberInfo in dependencyTreeModel.Dependency.Type.GetFullMembers())
+            foreach (var service in container)
             {
-                var customeAttribute = memberInfo.GetCustomAttribute(autowiredAttributeType, false);
-                //等待注入的类型
-                var injectionType = ((AutowiredAttribute)customeAttribute).RealType ?? memberInfo.GetRealType();
-                //自己依赖自己
-                if (injectionType == dependencyTreeModel.Dependency.Type)
+                CheckDependencyTree(new DependencyTreeModel(service));
+
+                Func<Type, Type, IServiceCollection> addService = null;
+                switch (service.Lifetime)
                 {
-                    throw new UnableResolveDependencyException($"Unable to resolve dependency {injectionType.FullName}.");
+                    case Lifetime.Transient:
+                        addService = services.AddTransient;
+                        break;
+                    case Lifetime.Scoped:
+                        addService = services.AddScoped;
+                        break;
+                    case Lifetime.Singleton:
+                        addService = services.AddSingleton;
+                        break;
                 }
-                //从父树查找是否已经有依赖
-                var parentDependencyTreeModel = GetDependencyTree(dependencyTreeModel.ParentDependencyTree, injectionType);
-                if (parentDependencyTreeModel != null)
+
+                addService(service.Type, service.Type);
+                if (service.ImplementInterface == null)
                 {
-                    //查找父树的依赖是否是Transient模式,如是则此循环依赖无法支持
-                    if (parentDependencyTreeModel.Dependency.Lifetime == Lifetime.Transient)
+                    foreach (var @interface in service.Type.GetInterfaces())
                     {
-                        throw new UnableResolveDependencyException($"Unable to resolve dependency {injectionType.FullName}. {parentDependencyTreeModel.Dependency.Type.FullName} DependencyInjectionMode should not be Transient when using circular dependencies");
+                        addService(@interface, service.Type);
                     }
-                    continue;
                 }
-                //查看是否加入到了容器
-                var dependency = container.FirstOrDefault(item => item.Type == injectionType);
-                if (dependency == null)
+                else
                 {
-                    //虽然未找到实例,但是可能通过IServiceCollection加入到了容器
-                    continue;
+                    addService(service.ImplementInterface, service.Type);
                 }
-                var nextDependencyInjectionTreeModel = new DependencyTreeModel
+            }
+
+        }
+
+        /// <summary>
+        /// 分析检查依赖树
+        /// </summary>
+        /// <param name="item"></param>
+        private static void CheckDependencyTree(DependencyTreeModel item)
+        {
+            Stack<DependencyTreeModel> items = new Stack<DependencyTreeModel>();
+            items.Push(item);
+            while (items.Count > 0)
+            {
+                DependencyTreeModel current = items.Pop();
+                List<MemberInfo> members = current.Dependency.Type.GetFullMembers();
+                foreach (var memberInfo in members)
                 {
-                    Dependency = dependency,
-                    ParentDependencyTree = dependencyTreeModel
-                };
-                AnalysisDependencyTree(nextDependencyInjectionTreeModel);
+                    var depType = memberInfo.GetCustomAttribute<AutowiredAttribute>(false).RealType ?? memberInfo.GetRealType();
+
+                    //自己依赖自己
+                    if (depType == current.Dependency.Type)
+                    {
+                        throw new UnableResolveDependencyException($"Unable to resolve dependency {depType.FullName}.");
+                    }
+
+                    //从依赖链路确认是否有循环依赖
+                    var ancestor = GetFromDependencyTree(current.ParentDependencyTree, depType);
+                    if (ancestor != null)
+                    {
+                        //如果是Transient模式则无法支持
+                        if (ancestor.Dependency.Lifetime == Lifetime.Transient)
+                        {
+                            throw new UnableResolveDependencyException($"Unable to resolve dependency {depType.FullName}. {ancestor.Dependency.Type.FullName} DependencyInjectionMode should not be Transient when using circular dependencies");
+                        }
+                        continue;
+                    }
+
+                    //查看是否声明自动注册
+                    var service = container.FirstOrDefault(t => t.Type == depType);
+                    if (service != null)
+                    {
+                        items.Push(new DependencyTreeModel(current, service));
+                    }
+                }
             }
         }
 
         /// <summary>
         /// 递归查找父节点
         /// </summary>
-        /// <param name="dependencyTreeModel"></param>
+        /// <param name="item"></param>
         /// <param name="type"></param>
         /// <returns></returns>
-        private static DependencyTreeModel GetDependencyTree(DependencyTreeModel dependencyTreeModel, Type type)
+        private static DependencyTreeModel GetFromDependencyTree(DependencyTreeModel item, Type type)
         {
-            if (dependencyTreeModel == null) { return null; }
-            if (dependencyTreeModel.Dependency.Type == type)
+            while (item != null)
             {
-                return dependencyTreeModel;
-            }
-            if (dependencyTreeModel.ParentDependencyTree == null) { return null; }
-            return GetDependencyTree(dependencyTreeModel.ParentDependencyTree, type);
-        }
-
-        private static void AddDependencyInjection(IServiceCollection services)
-        {
-            foreach (var dependencyInjection in container)
-            {
-                AnalysisDependencyTree(new DependencyTreeModel { Dependency = dependencyInjection });
-                switch (dependencyInjection.Lifetime)
+                if (item.Dependency.Type == type)
                 {
-                    case Lifetime.Transient:
-                        services.AddTransient(dependencyInjection.Type);
-                        if (dependencyInjection.ImplementInterface == null)
-                        {
-                            foreach (var @interface in dependencyInjection.Type.GetInterfaces())
-                            {
-                                services.AddTransient(@interface, dependencyInjection.Type);
-                            }
-
-                            break;
-                        }
-                        services.AddTransient(dependencyInjection.ImplementInterface, dependencyInjection.Type);
-                        break;
-                    case Lifetime.Scoped:
-                        services.AddScoped(dependencyInjection.Type);
-                        if (dependencyInjection.ImplementInterface == null)
-                        {
-                            foreach (var @interface in dependencyInjection.Type.GetInterfaces())
-                            {
-                                services.AddScoped(@interface, dependencyInjection.Type);
-                            }
-                            break;
-                        }
-                        services.AddScoped(dependencyInjection.ImplementInterface, dependencyInjection.Type);
-                        break;
-                    case Lifetime.Singleton:
-                        services.AddSingleton(dependencyInjection.Type);
-                        if (dependencyInjection.ImplementInterface == null)
-                        {
-                            foreach (var @interface in dependencyInjection.Type.GetInterfaces())
-                            {
-                                services.AddSingleton(@interface, dependencyInjection.Type);
-                            }
-                            break;
-                        }
-                        services.AddSingleton(dependencyInjection.ImplementInterface, dependencyInjection.Type);
-                        break;
+                    return item;
                 }
+                item = item.ParentDependencyTree;
             }
-
+            return null;
         }
 
     }
